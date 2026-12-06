@@ -451,7 +451,7 @@ cd backend
 python -m pytest
 ```
 
-**82 tests, all passing.** They run the real application (routes, SQLite, PDF parsing, chunking, hybrid
+**87 tests, all passing.** They run the real application (routes, SQLite, PDF parsing, chunking, hybrid
 retrieval, decision engine and the full `/api/ask` pipeline) with the offline `local` LLM and embedding
 providers, so no network access or API key is needed. Nothing important is mocked. The exceptions are a
 simulated LLM outage (to test the fallback) and injected slow or failing decisions (to test parallelism and
@@ -462,7 +462,7 @@ failure isolation).
 | `test_auth.py` | register, login, wrong password, unknown email, duplicate email, validation, logout revocation, tampered JWT, admin endpoints require auth |
 | `test_documents.py` | valid upload (pages, chunks, tenant tag), non-PDF, fake PDF, corrupted, empty, image-only, >10 MB, 21 pages, exactly 20 pages, 10-document limit + replace at limit, duplicate name, path-stripping, delete removes chunks and file, no public file route |
 | `test_decision_engine.py` | every Boolean operator, text/membership, flags, UNKNOWN on missing data, Score bands, Choice (requested / best / undefined), Classification, aggregation rules, **parallel execution timing**, **failure isolation** |
-| `test_ask_pipeline.py` | all 17 sample questions, multi-decision pipeline shape (components, sources, choice, scores), empty question, overlong question, invalid token, empty knowledge base, analytics logging, LLM outage fallback |
+| `test_ask_pipeline.py` | all 17 sample questions, multi-decision pipeline shape (components, sources, choice, scores), comparisons cover every compared option, the asked-for fact is returned, eligibility for an option the documents don't define is refused (not answered with another option's rules), greeting reply, empty question, overlong question, invalid token, empty knowledge base, analytics logging, LLM outage fallback |
 | `test_tenant_isolation.py` | retrieval returns only own chunks, A can't answer from B's documents and vice versa, scoped listing, cross-tenant get/delete/replace → 404, assistant token rejected by admin APIs, `organization_id` in the body ignored, scoped analytics |
 | `test_assistant.py` | token format, embed codes, token reveals nothing, public info endpoint, regeneration invalidates the old token, deactivation, settings updates, health |
 

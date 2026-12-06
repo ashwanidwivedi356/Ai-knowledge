@@ -186,7 +186,7 @@ class AskPipeline:
         if evidence.label == EvidenceLabel.NONE or (
             analysis.question_type == QuestionType.OUT_OF_SCOPE and evidence.label != EvidenceLabel.SUFFICIENT
         ):
-            return self._no_answer(log, analysis, timer)
+            return self._no_answer(log, analysis, timer, org_name)
 
         passages = self._select_passages(chunks, evidence)
 
@@ -194,6 +194,10 @@ class AskPipeline:
         combined: CombinedDecision | None = None
         if analysis.requires_decision:
             combined = await self._decide(org_id, question, analysis, passages, timer, decision_logs)
+            if combined is not None and combined.choice and combined.choice.requested_category_not_defined:
+                # The visitor asked about an option the documents never define (e.g. a "Gold Scholarship").
+                # Answering with another option's rules would be ungrounded, so say so and list what exists.
+                return self._undefined_category(log, analysis, combined, passages, timer)
 
         # 5. Answer generation (LLM)
         t = time.perf_counter()
@@ -334,10 +338,36 @@ class AskPipeline:
             parallel_tasks=combined.parallel_tasks,
         )
 
-    @staticmethod
-    def _no_answer(log: QuestionLog, analysis: QuestionAnalysis, timer: _Timer) -> AskResponse:
+    def _undefined_category(self, log: QuestionLog, analysis: QuestionAnalysis, combined: CombinedDecision,
+                            passages: list[ContextPassage], timer: _Timer) -> AskResponse:
+        options = combined.choice.options if combined.choice else []
+        requested = analysis.target_category or "the option you asked about"
+        answer = f"The knowledge base does not describe a {requested}, so I cannot check your eligibility for it."
+        if options:
+            answer += " The documents define: " + ", ".join(options) + ". Ask about one of these instead."
+        timer.steps.append(PipelineStep(step="No-answer decision", component="application", duration_ms=0.0,
+                                        detail=f"requested category '{requested}' is not defined in the documents"))
+        # Cite where the defined options come from, so the visitor can verify the list.
+        sources = {d.source for d in combined.boolean_decisions}
+        cited = [p for p in passages if p.label in sources]
+        refs: dict[tuple[str, int], Reference] = {}
+        for p in cited:
+            refs.setdefault((p.chunk.document_name, p.chunk.page_number), Reference(
+                document_name=p.chunk.document_name, page_number=p.chunk.page_number,
+                citation=p.chunk.citation_label,
+                snippet=p.chunk.text[:240] + ("…" if len(p.chunk.text) > 240 else "")))
+        return AskResponse(question_id=log.id, status=QuestionStatus.NO_ANSWER, answer=answer,
+                           question_type=analysis.question_type, references=list(refs.values()),
+                           pipeline=timer.steps)
+
+    def _no_answer(self, log: QuestionLog, analysis: QuestionAnalysis, timer: _Timer,
+                   org_name: str = "") -> AskResponse:
         timer.steps.append(PipelineStep(step="No-answer decision", component="application", duration_ms=0.0,
                                         detail="knowledge base lacks the required information; LLM answer skipped"))
-        return AskResponse(question_id=log.id, status=QuestionStatus.NO_ANSWER, answer=NO_ANSWER_MESSAGE,
+        answer = NO_ANSWER_MESSAGE
+        if analysis.question_type == QuestionType.OUT_OF_SCOPE and org_name:
+            answer = (f"Hi! I can answer questions about {org_name}'s documents, for example its policies, "
+                      "procedures and eligibility rules. What would you like to know?")
+        return AskResponse(question_id=log.id, status=QuestionStatus.NO_ANSWER, answer=answer,
                            question_type=analysis.question_type, references=[], pipeline=timer.steps)
 

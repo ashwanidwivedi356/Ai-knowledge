@@ -116,3 +116,43 @@ def test_llm_failure_falls_back_gracefully(client, demo_orgs, monkeypatch):
     assert body["status"] == "answered"
     assert body["degraded"] is True
     assert "3,000" in body["answer"]
+
+
+@pytest.mark.parametrize("org_key,question,sides", [
+    ("organization_a", "Compare the Merit Scholarship and the Need-Based Scholarship.",
+     {"Merit Scholarship": "50% waiver", "Need-Based Scholarship": "600,000"}),
+    ("organization_b", "What is the difference between annual leave and sick leave?",
+     {"Annual Leave": "24 days", "Sick Leave": "12 days"}),
+])
+def test_comparison_covers_every_compared_option(client, demo_orgs, org_key, question, sides):
+    """A comparison must describe each side, not just whichever one ranks highest."""
+    body = ask(client, demo_orgs[org_key]["token"], question).json()
+    assert body["status"] == "answered" and body["question_type"] == "comparison"
+    for option, fact in sides.items():
+        assert option in body["answer"], body["answer"]
+        assert fact.lower() in body["answer"].lower(), body["answer"]
+
+
+def test_answer_contains_the_specific_fact_asked_for(client, demo_orgs):
+    """Topic words ('Merit Scholarship') must not outrank the asked-for detail ('award')."""
+    body = ask(client, demo_orgs["organization_a"]["token"],
+               "What is the award amount of the Merit Scholarship?").json()
+    assert body["status"] == "answered"
+    assert "50% waiver" in body["answer"], body["answer"]
+    assert "Scholarship_Rules.pdf — Page 2" in [r["citation"] for r in body["references"]]
+
+
+def test_eligibility_for_undefined_category_is_not_answered_with_other_rules(client, demo_orgs):
+    body = ask(client, demo_orgs["organization_a"]["token"],
+               "Am I eligible for the Gold Scholarship? I am in second year with CGPA 9.").json()
+    assert body["status"] == "no_answer"
+    assert "does not describe a Gold Scholarship" in body["answer"]
+    assert "Merit Scholarship" in body["answer"]  # tells the visitor which options do exist
+    assert body["decision"] is None
+    assert all(r["citation"].startswith("Scholarship_Rules.pdf — Page") for r in body["references"])
+
+
+def test_greeting_gets_a_helpful_reply_not_an_error(client, demo_orgs):
+    body = ask(client, demo_orgs["organization_a"]["token"], "Hello").json()
+    assert body["status"] == "no_answer" and body["question_type"] == "out_of_scope"
+    assert "Greenfield" in body["answer"] and body["references"] == []

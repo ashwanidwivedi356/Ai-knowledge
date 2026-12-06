@@ -313,10 +313,54 @@ class LocalLanguageModel:
                                used_sources=list(dict.fromkeys(d.source for d in relevant)))
 
     @staticmethod
+    def _comparison_answer(question: str, passages: list[ContextPassage]) -> GeneratedAnswer | None:
+        """One section per compared option, so neither side of a comparison is dropped."""
+        options = list(dict.fromkeys(
+            f"{m.group(1).title()} {m.group(2).title()}"
+            for m in re.finditer(r"\b([a-z\-]+)\s+(scholarship|leave)s?\b", question, re.I)
+            if m.group(1).lower() not in {"the", "a", "an", "any", "other", "another", "of", "and"}))
+        if len(options) < 2:
+            return None
+        rule_words = re.compile(r"\b(award|eligib\w*|must|minimum|maximum|at least|up to|cannot|may|receive|"
+                                r"paid|days?|weeks?|inr|usd)\b", re.I)
+        sections, used, seen = [], [], set()
+        for option in options:
+            name = option.lower()
+            picked: list[tuple[int, int, int, str]] = []
+            for p_idx, passage in enumerate(passages):
+                if name not in passage.chunk.text.lower():
+                    continue
+                for s_idx, sentence in enumerate(_sentences(passage.chunk.text)):
+                    if sentence in seen or sentence.endswith(":") or not rule_words.search(sentence):
+                        continue
+                    lowered = sentence.lower()
+                    # Sentences about this option rank first; skip ones centred on another compared option.
+                    if any(o.lower() in lowered for o in options if o != option) and name not in lowered:
+                        continue
+                    picked.append((0 if name in lowered else 1, p_idx, s_idx, sentence))
+                    used.append(passage.label)
+            best = sorted(picked)[:4]
+            if not best:
+                sections.append(f"{option}:\n- The documents do not describe this option.")
+                continue
+            best.sort(key=lambda s: (s[1], s[2]))
+            seen.update(s[3] for s in best)
+            lines = [s[3] if s[3].endswith((".", "!", "?", ":")) else s[3] + "." for s in best]
+            sections.append(f"{option}:\n" + "\n".join(f"- {line}" for line in lines))
+        if not used:
+            return None
+        return GeneratedAnswer(answerable=True, answer="According to the documents:\n\n" + "\n\n".join(sections),
+                               used_sources=list(dict.fromkeys(used)))
+
+    @staticmethod
     def _extractive_answer(question: str, passages: list[ContextPassage]) -> GeneratedAnswer:
         q_tokens = set(tokenize(question))
         if not q_tokens or not passages:
             return GeneratedAnswer(answerable=False, answer="", used_sources=[])
+        if re.search(r"\b(compare|comparison|difference|differ|versus|vs\.?)\b", question, re.I):
+            compared = LocalLanguageModel._comparison_answer(question, passages)
+            if compared is not None:
+                return compared
         if re.search(r"^\s*how (do|can|should) i\b|\bhow to\b|\bsteps?\b|\bprocedure\b|\bprocess\b", question, re.I):
             # Procedural question: answer with the numbered steps of the most relevant passage that has them.
             for passage in passages:
@@ -328,21 +372,36 @@ class LocalLanguageModel:
                     return GeneratedAnswer(answerable=True,
                                            answer="According to the documents:\n" + "\n".join(f"- {s}" for s in lines),
                                            used_sources=[passage.label])
-        scored: list[tuple[float, int, int, str, str]] = []
+        # Words naming the topic ("Merit Scholarship") appear in nearly every sentence about it, so they
+        # cannot tell sentences apart; the remaining "focus" words ("award amount") say what is asked.
+        target = LocalLanguageModel._target_category(question)
+        topic = set(tokenize(target)) if target else set()
+        focus = q_tokens - topic
+        scored: list[tuple[float, float, int, int, str, str]] = []  # (rank, coverage, passage, sentence, text, label)
         for p_idx, passage in enumerate(passages):
+            on_topic = bool(topic) and topic <= set(tokenize(passage.chunk.text))
             for s_idx, sentence in enumerate(_sentences(passage.chunk.text)):
-                overlap = len(q_tokens & set(tokenize(sentence)))
-                if overlap:
-                    scored.append((overlap / len(q_tokens), p_idx, s_idx, sentence, passage.label))
-        if not scored or max(s[0] for s in scored) < 0.34:
+                s_tokens = set(tokenize(sentence))
+                overlap = len(q_tokens & s_tokens)
+                if not overlap:
+                    continue
+                coverage = overlap / len(q_tokens)
+                if topic:
+                    focus_hit = len(focus & s_tokens) / len(focus) if focus else 0.0
+                    rank = focus_hit + (0.5 if on_topic else 0.0) + 0.1 * coverage
+                else:
+                    rank = coverage
+                scored.append((rank, coverage, p_idx, s_idx, sentence, passage.label))
+        # Answerability is judged on plain coverage; ranking only decides which sentences to show.
+        if not scored or max(s[1] for s in scored) < 0.34:
             return GeneratedAnswer(answerable=False, answer="", used_sources=[])
         top = max(s[0] for s in scored)
         # Keep only sentences nearly as relevant as the best one, so one shared word doesn't pull in noise.
         best = sorted((s for s in scored if s[0] >= 0.6 * top), key=lambda s: -s[0])[:4]
-        best.sort(key=lambda s: (s[1], s[2]))  # keep document order
-        lines = [s[3] if s[3].endswith((".", "!", "?", ":")) else s[3] + "." for s in best]
+        best.sort(key=lambda s: (s[2], s[3]))  # keep document order
+        lines = [s[4] if s[4].endswith((".", "!", "?", ":")) else s[4] + "." for s in best]
         return GeneratedAnswer(
             answerable=True,
             answer="According to the documents:\n" + "\n".join(f"- {line}" for line in lines),
-            used_sources=list(dict.fromkeys(s[4] for s in best)),
+            used_sources=list(dict.fromkeys(s[5] for s in best)),
         )
