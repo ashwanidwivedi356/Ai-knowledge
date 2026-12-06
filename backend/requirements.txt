@@ -1,0 +1,29 @@
+# --- Web framework ---
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
+pydantic>=2.7
+pydantic-settings>=2.3
+email-validator>=2.1
+
+# --- Database ---
+SQLAlchemy>=2.0.30,<2.1
+alembic>=1.13
+psycopg[binary]>=3.2
+
+# --- Auth ---
+PyJWT>=2.8
+bcrypt>=4.1
+
+# --- PDF / RAG ---
+pypdf>=5.0
+numpy>=1.26
+rank-bm25>=0.2.2
+
+# --- LLM ---
+openai>=1.40
+httpx>=0.27
+
+# --- Testing ---
+pytest>=8.2
+pytest-asyncio>=0.23
